@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Video → Prompt — Super Simple</title>
+  <style>
+    body{font-family:Inter, system-ui,Segoe UI,Roboto,Arial;max-width:880px;margin:18px auto;padding:16px;color:#111}
+    h1{font-size:20px;margin:0 0 8px}
+    .card{border:1px solid #e6e6e6;border-radius:12px;padding:12px;margin-bottom:12px;background:#fff}
+    #drop{border:2px dashed #ddd;border-radius:8px;padding:18px;text-align:center;color:#666}
+    video{max-width:100%;border-radius:8px;margin-top:8px}
+    .frames{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+    .frame{width:140px;border:1px solid #eee;border-radius:8px;overflow:hidden;font-size:12px}
+    .frame img{width:100%;display:block}
+    .meta{font-size:12px;color:#666}
+    button{padding:8px 10px;border-radius:8px;border:0;background:#111;color:#fff;cursor:pointer}
+    .row{display:flex;gap:8px;flex-wrap:wrap}
+    textarea{width:100%;min-height:110px;padding:10px;border-radius:8px;border:1px solid #ddd}
+    input[type=number]{width:90px;padding:6px;border-radius:6px;border:1px solid #ddd}
+    small{color:#666}
+  </style>
+</head>
+<body>
+  <h1>Video → Prompt — Super Simple</h1>
+  <div class="card">
+    <div id="drop">Drop video di sini atau <input id="file" type="file" accept="video/*" /></div>
+    <video id="video" controls style="display:none"></video>
+    <div style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <label>Interval detik:</label>
+      <input id="interval" type="number" value="2" min="0.2" step="0.2" />
+      <button id="extract">Ekstrak Frames</button>
+      <button id="gen">Generate Prompt Otomatis</button>
+    </div>
+    <div style="margin-top:8px"><small>Versi ini super simple: 100% client-side, tanpa model AI. Auto-prompt dibuat dari warna dominan + timestamps + gaya preset.</small></div>
+  </div>
+
+  <div class="card">
+    <label>Frames:</label>
+    <div class="frames" id="frames"></div>
+  </div>
+
+  <div class="card">
+    <label>Prompt hasil</label>
+    <textarea id="prompt" placeholder="Hasil prompt akan muncul di sini..."></textarea>
+    <div style="margin-top:8px" class="row">
+      <button id="copy">Salin Prompt</button>
+      <button id="download">Download (.txt)</button>
+      <button id="reset">Reset</button>
+    </div>
+  </div>
+
+  <script>
+    const fileInput = document.getElementById('file');
+    const drop = document.getElementById('drop');
+    const video = document.getElementById('video');
+    const framesRoot = document.getElementById('frames');
+    const extractBtn = document.getElementById('extract');
+    const genBtn = document.getElementById('gen');
+    const intervalEl = document.getElementById('interval');
+    const promptEl = document.getElementById('prompt');
+    const copyBtn = document.getElementById('copy');
+    const dlBtn = document.getElementById('download');
+    const resetBtn = document.getElementById('reset');
+
+    drop.addEventListener('dragover', e=>{ e.preventDefault(); drop.style.borderColor='#aaa'; });
+    drop.addEventListener('dragleave', e=>{ drop.style.borderColor='#ddd'; });
+    drop.addEventListener('drop', e=>{ e.preventDefault(); drop.style.borderColor='#ddd'; const f = e.dataTransfer.files && e.dataTransfer.files[0]; if(f) handleFile(f); });
+    fileInput.addEventListener('change', e=>{ const f = e.target.files[0]; if(f) handleFile(f); });
+
+    function handleFile(file){
+      const url = URL.createObjectURL(file);
+      video.src = url; video.style.display = 'block';
+      video.load();
+      promptEl.value = `Loaded: ${file.name} — durasi: (memuat...)`;
+      video.onloadedmetadata = ()=>{ promptEl.value = `Video: ${file.name} — durasi ${video.duration.toFixed(2)}s`; }
+    }
+
+    async function extractFrames(){
+      if(!video.src) return alert('Pilih video dulu.');
+      framesRoot.innerHTML = '';
+      const interval = Math.max(0.2, parseFloat(intervalEl.value) || 2);
+      const duration = video.duration || 0;
+      const canvas = document.createElement('canvas');
+      const ctx = canvas.getContext('2d');
+      const list = [];
+      for(let t=0; t<duration; t+=interval){
+        await seekVideo(video, t);
+        canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+        ctx.drawImage(video,0,0,canvas.width,canvas.height);
+        const dataUrl = canvas.toDataURL('image/jpeg',0.8);
+        const img = new Image(); img.src = dataUrl; await img.decode();
+        const avg = computeAverageColor(ctx, canvas.width, canvas.height);
+        const hex = rgbToHex(avg.r, avg.g, avg.b);
+        const wrap = document.createElement('div'); wrap.className='frame';
+        wrap.innerHTML = `<img src='${dataUrl}' alt='f-${t.toFixed(1)}' />
+          <div style='padding:6px'>t=${t.toFixed(1)}s<br/><small>dominant: ${hex}</small></div>`;
+        framesRoot.appendChild(wrap);
+        list.push({t,hex});
+        await new Promise(r=>setTimeout(r,40));
+      }
+      framesRoot.dataset.summary = JSON.stringify(list);
+      return list;
+    }
+
+    function computeAverageColor(ctx,w,h){
+      try{
+        const imgd = ctx.getImageData(0,0,w,Math.max(1,Math.min(120,h))).data;
+        let r=0,g=0,b=0,c=0;
+        for(let i=0;i<imgd.length;i+=4){ r+=imgd[i]; g+=imgd[i+1]; b+=imgd[i+2]; c++; }
+        return {r: Math.round(r/c), g: Math.round(g/c), b: Math.round(b/c)};
+      }catch(e){ return {r:120,g:120,b:120}; }
+    }
+    function rgbToHex(r,g,b){ return '#'+[r,g,b].map(x=>x.toString(16).padStart(2,'0')).join(''); }
+
+    function seekVideo(v,time){
+      return new Promise((resolve)=>{
+        function handler(){ v.removeEventListener('seeked', handler); resolve(); }
+        v.addEventListener('seeked', handler);
+        try{ v.currentTime = Math.min(time, v.duration-0.05); }catch(e){ resolve(); }
+        setTimeout(()=>{ v.removeEventListener('seeked', handler); resolve(); }, 2500);
+      });
+    }
+
+    extractBtn.addEventListener('click', async ()=>{ extractBtn.disabled=true; extractBtn.textContent='Processing...'; try{ await extractFrames(); }catch(e){ alert('Error: '+e.message); } extractBtn.disabled=false; extractBtn.textContent='Ekstrak Frames'; });
+
+    genBtn.addEventListener('click', async ()=>{
+      let list = [];
+      if(framesRoot.dataset.summary) list = JSON.parse(framesRoot.dataset.summary);
+      if(!list.length){ list = await extractFrames(); }
+      const top = list.slice(0,6);
+      const parts = top.map(x=>`t=${x.t.toFixed(1)}s (tone ${x.hex})`);
+      const styles = 'cinematic lighting, high detail, photorealistic, wide aspect ratio';
+      const prompt = `${parts.join(' | ')} — ${styles}.`; 
+      promptEl.value = prompt;
+    });
+
+    copyBtn.addEventListener('click', ()=>{ navigator.clipboard.writeText(promptEl.value).then(()=>alert('Copied!'), ()=>alert('Gagal copy')); });
+    dlBtn.addEventListener('click', ()=>{ const blob=new Blob([promptEl.value],{type:'text/plain'}); const url=URL.createObjectURL(blob); const a=document.createElement('a'); a.href=url; a.download='prompt.txt'; document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url); });
+    resetBtn.addEventListener('click', ()=>{ framesRoot.innerHTML=''; framesRoot.dataset.summary=''; promptEl.value=''; video.src=''; video.style.display='none'; fileInput.value=''; });
+  </script>
+</body>
+</html>
